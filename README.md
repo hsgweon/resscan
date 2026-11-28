@@ -16,8 +16,8 @@ The pipeline normalises results against universal single-copy genes (USCGs) and 
 -   **Dual Detection:** Simultaneously screens for both AMR gene presence (homology) and known resistance variants.
 -   **Flexible Database Management:** Decouples the CARD database from the software, allowing users to easily download and build the latest version of the database. The SCG database is pre-packaged for convenience.
 -   **Robust Normalisation:** Normalises AMR gene abundance using a suite of metrics (RPK, RPKG, RPKPC, FPK, etc.) for well-informed, multi-level sample comparisons.
--   **Advanced Ambiguity Resolution:** Implements a **Maximum A Posteriori (MAP)** iterative algorithm to statistically resolve ambiguous reads, identifying the most probable gene within a homologous family and reporting the proportion of evidence supporting each candidate.
--   **Prior-Guided Analysis:** Allows the incorporation of external knowledge (e.g., clinical prevalence data) via a user-provided priors file to improve the accuracy of the MAP resolution.
+-   **Advanced Ambiguity Resolution:** Reads that match several references are kept as an explicit group, so their abundance is never lost or double counted. A **Maximum A Posteriori (MAP)** iterative algorithm then apportions each group among its candidate genes using the evidence from uniquely matching reads, and reports the share given to each candidate.
+-   **Prior-Guided Analysis:** Allows the incorporation of external knowledge (e.g., clinical prevalence data) via a user-provided priors file to guide the MAP apportioning where unique evidence is sparse.
 -   **Interactive Visualisations:** Automatically generates a sample overview page linking detailed HTML reports for each AMR gene family, showing read coverage, depth, identity, and uniqueness, and the reads that confirm each resistance mutation.
 -   **Safe & Smart Reruns:** Protects against accidental overwrites and allows for efficient re-analysis by skipping the time-consuming mapping step.
 -   **Batch Processing:** Includes Nextflow-based parallel execution capabilities to process multiple samples simultaneously via a simple samplesheet.
@@ -145,7 +145,7 @@ ResScan quantifies AMR genes from sequencing reads; it does **not** perform read
 
 Both steps can be done in a single pass with [`vanish`](https://github.com/hsgweon/vanish), which performs read QC and host-read removal together.
 
-**On host DNA and the per-cell metric.** RPKPMC is the ratio of AMR read density to the density of bacterial single-copy genes. Non-bacterial (host) DNA maps to neither term, so it does not bias the per-cell estimate — this is what makes the per-cell metric robust to *variable host contamination* across samples, unlike relative metrics such as RPKM. Host-read removal is nonetheless recommended upstream: it reduces compute time, avoids occasional spurious mapping, and is frequently required for data-governance reasons when human reads are present. In short, the per-cell normalisation handles *residual* host DNA gracefully, but it is not a substitute for proper host depletion.
+**On host DNA and the per-cell metric.** Copies per cell is the ratio of AMR read density to the density of bacterial single-copy marker genes. Host DNA contributes almost nothing to either term, which is what makes the per-cell metric robust to *variable host contamination* across samples, unlike relative metrics such as RPKM. The robustness has a limit, however. Several marker genes (ribosomal proteins, tRNA synthetases) have distant human homologues, and a small number of human reads are counted as marker reads: about 40 per million read pairs when sequenced human reads (NA12878) were added to six sink-drain metagenomes. In that experiment the per-cell estimate fell by 0.5% when half of the reads were human, by 4% at 90% human reads and by 25% at 99% human reads (9 to 31% across the six samples), and removing the human reads with `vanish` beforehand restored it completely (to within 0.1%). The AMR read counts themselves were unaffected. **Remove host reads before running ResScan whenever host DNA makes up a large share of the sample** (clinical swabs, tissue, low-biomass samples); for samples with a modest host fraction the effect is negligible. Host-read removal also reduces compute time and is frequently required for data-governance reasons when human reads are present.
 
 ## Quick Start
 
@@ -214,7 +214,7 @@ All runs must have the same number of mates; ResScan will exit with an error if 
 
 The `resscan` command executes a series of scripts in a coordinated workflow:
 
-1.  ***Mapping & QC (BWA & Diamond)***: Reads are mapped against CARD (BWA) and Universal Single-Copy Genes (DIAMOND).
+1.  ***Mapping & QC (BWA & Diamond)***: Reads are mapped against CARD (BWA) and Universal Single-Copy Genes (DIAMOND). Reads are mapped to CARD twice: with BWA's default settings for VarScan, and end to end for HomScan (`--homscan-clip-penalty`, see Analysis Parameters), where a read is clipped only if it runs off the end of a reference sequence.
 2.  ***Normalisation Scaffolding (scgscan_*)***: USCG abundance is used to calculate average coverage for per-cell normalisation.
 3.  ***VarScan (varscan_*)***: Processes BWA alignments to identify point mutations (SNPs) for rRNA and protein models. Requires all specified mutations for a model to be present on a single read. Every alignment of a read is examined, not only the one the aligner happens to report as primary, and each read is counted once, for the entry it supports best (highest alignment score, then the most mutations confirmed, then identity). The pipeline applies a strict confirmation step:
     -   **Point Mutations Only:** Currently, VarScan detects single nucleotide polymorphisms (SNPs) for rRNA models and amino acid substitutions for protein models. **Frameshifts, deletions, and insertions are not yet implemented.**
@@ -289,7 +289,15 @@ chosen metric column is entirely `NA` and falls back automatically (to `RPKG`, t
 ## Understanding the MAP Resolver
 The most challenging aspect of quantifying AMR genes from metagenomes is handling ambiguous reads—reads that map with high identity to multiple different but highly similar reference genes.
 
-ResScan's ***Maximum A Posteriori (MAP)*** resolver offers a statistical solution to this problem by determining which gene is the most likely source of the ambiguous reads using an iterative expectation-maximisation-like algorithm.
+ResScan first keeps such reads together: a read that matches several references at or above the identity threshold counts once, towards the group of references it matches, so the abundance of the group is measured without loss or double counting. The ***Maximum A Posteriori (MAP)*** resolver then apportions each group among its candidate genes with an iterative expectation-maximisation-like algorithm, giving more to candidates that also have reads matching them alone. `Top_ARO` is the candidate with the largest share and `Allocation_Proportions` lists every share.
+
+**What the MAP result can and cannot tell you.** The apportioning is only as good as the unique evidence behind it.
+
+-   Where genes are different enough for many reads to match one of them alone (for example *sul1* and *sul2*, or genes from different families), the shares are reliable.
+-   In large families of near-identical alleles (KPC, CTX-M, TEM, SHV, OXA-48-like and similar), almost every short read matches tens to hundreds of alleles, and the few reads that match a single allele are often reads with a sequencing error. The shares, and therefore `Top_ARO`, are then decided by very few reads and **must not be read as an allele call**. In a simulation with an exact *bla*KPC-2 gene, every read matched about 210 KPC alleles; the total for the KPC family was within 10% of the truth, but the largest share went to a different allele.
+-   The abundance of the group or family as a whole does not depend on the apportioning, and is the quantity to rely on. In the same simulation, copies per cell per gene family were a median of 0.94 of the true value across 18 families.
+
+This is a property of short reads, not of the algorithm: choosing the best-matching reference per read gives ties across the same alleles. Identifying an allele needs longer reads or an assembled gene.
 
 **A note on `--map-metric-column`.** The resolver distributes each ambiguous read across its candidate genes *in proportion* to their current abundance estimates. Because the allocation is proportional, any **per-sample** scaling factor cancels out — so the depth- and cell-normalised metrics (`…G`, `…M`, `…PC`, `…PMC`) all give **identical** MAP results as their per-kilobase base (`RPK` or `FPK`). In practice the choice of column therefore only selects **read- vs fragment-based** counting (which differ by each gene's reads-per-fragment ratio) and **per-kilobase vs raw** counting. The default `RPKPMC` is read-based and per-kilobase, matching the pipeline's signature metric.
 
@@ -336,6 +344,7 @@ resscan -i <INPUT_FILES> -o <OUTPUT_PREFIX> --card <DB_DIR> [OPTIONS]
 | `--consensus-cutoff` | Minimum fraction of ambiguous hits that must map to the same gene family to reach a consensus. | `0.8` |
 | `--homscan-min-aln-frac` | Minimum fraction of a read's own length that must align for a HomScan hit. At `0.5` per-kilobase abundance is unbiased at any read length. `0` disables. | `0.5` |
 | `--homscan-min-aln-len` | Absolute floor (bp) on aligned length. Applied together with the fraction; the stricter governs. Reads shorter than this can never be assigned. | `40` |
+| `--homscan-clip-penalty` | Penalty for clipping a read end in the alignments HomScan reads (`bwa mem -L`). The default makes BWA align reads end to end, so identity is judged over the whole read. With `5`, BWA's own default, HomScan reads the same alignments as VarScan, as in earlier versions, and reads are mapped once. | `100` |
 | `--homscan-gene-types` | Comma-separated list of gene types for HomScan (e.g., 'H,K'). | `H` |
 | `--varscan-gene-types` | Comma-separated list of variant types for VarScan (e.g., 'V,R,O'). | `V,R` |
 
@@ -500,7 +509,7 @@ single-copy-marker table whose `ALL_USCGs` row is the per-cell normalisation den
 
 | File / Directory | Description |
 | :--- | :--- |
-| `[prefix]_homscan.tsv` | ***(Primary Homology Result)*** The homology-based quantitative report. One row per gene (ARO) or per gene family (`multiple` rows for ambiguous reads). Includes all normalised metrics, inline annotation (ARO_Name, Drug_Class, Resistance_Mechanism), and MAP resolution columns (`Top_ARO`, `Allocation_Proportions`). |
+| `[prefix]_homscan.tsv` | ***(Primary Homology Result)*** The homology-based quantitative report. One row per gene (ARO) or per gene family (`multiple` rows for ambiguous reads). Includes all normalised metrics, inline annotation (ARO_Name, Drug_Class, Resistance_Mechanism), and MAP columns (`Top_ARO`, the candidate with the largest share, and `Allocation_Proportions`; see "Understanding the MAP Resolver" for how far these can be trusted). |
 | `[prefix]_homscan_detailed.tsv` | ***(Detailed Homology Report)*** The same data before ambiguous rows are collapsed, showing each distinct `multiple[ARO_x\|ARO_y]` combination explicitly. Includes gene length and all normalised metrics with inline annotation. |
 | `[prefix]_varscan.tsv` | ***(Primary Variant Result)*** The final, normalised summary table for confirmed resistance variant detection, with inline annotation. |
 | `[prefix]_index.html` | ***(Start here)*** Sample overview page: summary figures, sortable tables of the HomScan and VarScan results with links to the pages below, the marker-gene table and the run provenance. |
@@ -514,7 +523,7 @@ single-copy-marker table whose `ALL_USCGs` row is the per-cell normalisation den
 
 Every run writes a set of self-contained HTML pages. They need no internet connection and can be archived or shared with the results. Open `[prefix]_index.html` first; the other pages are reached from it.
 
-**Sample overview (`[prefix]_index.html`).** Summary figures for the sample, then one table for HomScan and one for VarScan. The tables can be sorted by clicking a column heading and filtered by typing in the search box. Rows that represent a group of genes the reads cannot tell apart name the most likely member and list the others on hover. The marker-gene table and the provenance record are at the bottom of the page.
+**Sample overview (`[prefix]_index.html`).** Summary figures for the sample, then one table for HomScan and one for VarScan. The tables can be sorted by clicking a column heading and filtered by typing in the search box. Rows that represent a group of genes the reads cannot tell apart name the member with the largest allocated share and list the others on hover (in large allele families this is not an allele call; see "Understanding the MAP Resolver"). The marker-gene table and the provenance record are at the bottom of the page.
 
 **HomScan pages (`[prefix]_homscan_html/`).** One page per gene family, with a section for each reference that received reads:
 
@@ -537,7 +546,7 @@ The `resscan_batch` script is a standalone Nextflow-powered orchestrator. It is 
 
 **Key Features:**
 -   **Nextflow Orchestration:** Operates as a dataflow-driven pipeline, ensuring that 100+ samples are processed without the "stalling" issues common in standard Python pools.
--   **Pre-flight Validation:** Automatically verifies every FASTQ path exists and checks for duplicate Sample IDs in your samplesheet before any analysis begins.
+-   **Pre-flight Validation:** Before any analysis begins, every FASTQ path in the samplesheet is checked and duplicate Sample IDs are rejected. All missing files are listed together, so a mistyped path or a header row without a leading `#` is reported at once rather than after some samples have run.
 -   **Smart Resumption:** If a run is interrupted, simply add -resume (single dash) to the command. ResScan will skip successfully completed samples and only process the remaining ones.
 -   **Variable Input Support:** Handles "ragged" CSVs where samples have a different number of FASTQ files (e.g., mixing single-end, paired-end, and technical replicates).
 -   **Automatic Cleanup & Notifications:** Optional flags allow for automatic deletion of intermediate work/ directories and email notifications upon completion.
@@ -667,7 +676,8 @@ For massive-scale datasets (thousands of samples) or execution on High-Performan
 ResScan's variant detection (VarScan) is deliberately conservative. Two constraints should be borne in mind when interpreting results:
 
 -   **Substitution variants only.** VarScan reports resistance conferred by nucleotide and amino-acid substitutions. AROs whose CARD model requires a frameshift, insertion, deletion, or duplication are skipped (and reported during the run, e.g. "Skipped N AROs containing complex mutations"). Such determinants will not appear in the output.
--   **Single-read allelic phasing.** For multi-residue models, VarScan requires *all* constituent mutations to be present on a single read alignment. This guarantees physical linkage and removes false "inferred resistance" arising when mutations are distributed across different molecules — but it also means that, with short reads, mutations separated by more than the read length cannot be co-confirmed and may be missed. VarScan favours specificity over sensitivity by design. (In paired-end data each mate is a separate alignment, so the required mutations must co-occur within a single mate.) In CARD v4.0.2, 26 of the 70 point-mutation models that require more than one mutation span more than 150 nucleotides and therefore cannot be confirmed with 150 bp reads.
+-   **Single-read allelic phasing.** For multi-residue models, VarScan requires *all* constituent mutations to be present on a single read alignment. This guarantees physical linkage and removes false "inferred resistance" arising when mutations are distributed across different molecules — but it also means that, with short reads, mutations separated by more than the read length cannot be co-confirmed and may be missed. VarScan favours specificity over sensitivity by design. (In paired-end data each mate is a separate alignment, so the required mutations must co-occur within a single mate.) In the ResScan database built from CARD v4.0.2, 21 of the 59 entries that require more than one mutation span more than 150 nucleotides and therefore cannot be confirmed with 150 bp reads.
+-   **A single read is enough for a call, so sequencing errors can produce one.** VarScan does not weigh a call against the number of reads covering the site or use base qualities. A substitution error that happens to create a resistance residue is reported like a real mutation. With current high-accuracy short-read platforms this is uncommon, but entries supported by only one or two reads, especially in deeply covered genes and rRNA models, should be treated with caution.
 -   **rRNA mutations are counted per read, not per cell.** Ribosomal RNA operons are present in several copies per genome and are highly conserved between species, so a read confirming an rRNA mutation cannot be assigned to a particular organism, and its per-cell value is not a number of resistant cells. The organism in an rRNA entry's name is the one in which CARD describes the mutation, not necessarily the source of the read.
 -   **Database entries are used as given or not at all.** Entries of `snps.txt` whose reference sequence does not carry the stated wild-type residue are ignored (see Database Preparation), so the corresponding determinants are not reported.
 
@@ -692,6 +702,8 @@ pytest tests
 
 **The per-cell denominator is more accurate, which raises per-cell values by a further 10% or so.** Five markers that attract reads from related genes (*rpoA*, *rpoB*, *cysS*, *hisS*, *valS*) are no longer used, leaving 35, and a marker read must now have at least half its length aligned, as an AMR read must. On simulated genomes the denominator was a median of 14% too high before these changes and is 2.6% too high after them (see "Single-copy-gene normalisation"). This part of the change depends on the organisms in the sample, so results from earlier versions cannot be converted exactly: re-run them.
 
+**HomScan reads are aligned end to end, which raises AMR gene abundances on real data.** BWA clips the end of a read when that end carries a few mismatches, and HomScan does not count a read clipped inside a gene. With sequenced reads this discarded 15 to 20% of the reads that otherwise met every criterion, and copies per cell were correspondingly low: a median of 0.79 and 0.85 of the true value in two sequenced mock communities. For HomScan, BWA is now run with a high clipping penalty (`--homscan-clip-penalty`, default 100), so reads align over their whole length and percent identity is judged over the whole read; the same two communities give 0.90 and 0.93. Results on simulated reads are unchanged. On real metagenomes HomScan abundances rise: by about 5% (2 to 10%) in 36 hospital sink-drain samples, and by about 30% in 210 river sediments, where resistance genes are rare and most of the added reads come from efflux-pump and *rpoB* families. The rule on clipping itself is unchanged: a read may be clipped only where it runs off the end of the reference. When aligning end to end, BWA reports a read end it cannot place as an insertion at the end of the alignment; HomScan treats such an insertion as a clip, so the same rule applies to it. VarScan continues to read BWA's default alignments, because an insertion or deletion near the end of a read is turned into mismatches when the read is forced to align end to end, and could then be read as a mutation; its results are unchanged. Reads are therefore mapped to CARD twice, which adds a few minutes per sample. `--homscan-clip-penalty 5` reproduces the earlier HomScan behaviour.
+
 Other changes:
 
 -   **VarScan examines every alignment of a read** and counts each read once, for the entry it supports best. Previously only the primary alignment was examined, so a read could be missed when the aligner reported an equally good alignment to a different entry as primary.
@@ -701,6 +713,7 @@ Other changes:
 -   **HTML reports:** a sample overview page; depth profiles and a capped read pile on HomScan pages; a per-entry summary, codon evidence and coordinates on VarScan pages; light/dark and print layouts; TSV download. HomScan pages now embed only the reads they show, which reduces their size from tens of megabytes each to typically well under one.
 -   **CARD v4.0.2** is supported and used in the examples.
 -   **Long gene-family names** no longer stop a run: report file names are shortened when a family name exceeds what a file name can hold.
+-   **`resscan_batch` checks that every FASTQ file in the samplesheet exists** before starting, and lists all that are missing.
 -   **Unit tests** are included in `tests/`.
 
 ## License

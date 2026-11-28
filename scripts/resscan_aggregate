@@ -41,7 +41,7 @@ def read_samplesheet_ids(samplesheet):
 
 PROVENANCE_KEYS = ["ResScan_Version", "Database_CARD_Version", "Database_Reference_FASTA_MD5",
                    "Database_Manifest", "Param_homscan_min_aln_len", "Param_homscan_min_aln_frac",
-                   "Param_homscan_pid_cutoff", "Param_homscan_pid_type"]
+                   "Param_homscan_pid_cutoff", "Param_homscan_pid_type", "Param_homscan_clip_penalty"]
 
 
 def read_sample_provenance(input_dir, sample_ids):

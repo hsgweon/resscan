@@ -68,16 +68,28 @@ def validateInputs() {
     }
 
     def ids = []
+    def missing = []
     sSheet.eachLine { line ->
         line = line.trim()
         if (line && !line.startsWith('#')) {
-            def sid = line.split(',')[0].trim()
+            def fields = line.split(',')
+            def sid = fields[0].trim()
             if (sid) ids << sid
+            if (fields.size() > 1) {
+                fields[1..-1].join(',').split(/[,;]/).collect { it.trim() }.findAll { it }.each { f ->
+                    if ( !file(f).exists() ) missing << "${sid}: ${f}"
+                }
+            }
         }
     }
     def dups = ids.countBy { it }.findAll { k, v -> v > 1 }.keySet()
     if (dups) {
         error "\033[91m[FATAL ERROR] Duplicate Sample IDs detected: ${dups.join(', ')}\033[0m"
+    }
+    if (missing) {
+        def shown = missing.take(20).join('\n  ')
+        def more = missing.size() > 20 ? "\n  ... and ${missing.size() - 20} more" : ""
+        error "\033[91m[FATAL ERROR] ${missing.size()} input file(s) listed in the samplesheet were not found:\n  ${shown}${more}\nA header row must start with '#'.\033[0m"
     }
 }
 

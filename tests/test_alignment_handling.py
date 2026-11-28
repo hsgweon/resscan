@@ -16,6 +16,7 @@ PKG = Path(__file__).resolve().parent.parent / "resscan"
 sys.path.insert(0, str(PKG.parent))
 
 from resscan import varscan_process_sam as vps          # noqa: E402
+from resscan import homscan_process_sam as hps          # noqa: E402
 from resscan import scgscan_quantify_from_diamond as sq  # noqa: E402
 
 CODONS = {'S': 'TCG', 'L': 'TTA', 'D': 'GAC', 'N': 'AAT'}
@@ -214,3 +215,26 @@ def test_packaged_marker_set():
     in_fasta = {line[1:].split("___")[0] for line in open(db / "SCG.fasta") if line.startswith(">")}
     assert len(lengths) == 35 and set(lengths) == in_fasta
     assert not {"rpoA", "rpoB", "cysS", "hisS", "valS"} & in_fasta
+
+
+def test_clipping_penalty_is_passed_to_bwa_only_when_given():
+    from resscan import resscan_map_reads_bwa as mapper
+    default = mapper.build_aligner_command(4, "db", "reads.fastq.gz")
+    assert default == ['bwa', 'mem', '-t', '4', '-a', "db", "reads.fastq.gz"]
+    end_to_end = mapper.build_aligner_command(4, "db", "reads.fastq.gz", clip_penalty=100)
+    assert end_to_end[end_to_end.index('-L') + 1] == '100' and end_to_end[-2:] == ["db", "reads.fastq.gz"]
+    best = mapper.build_aligner_command(4, "db", "reads.fastq.gz", best_hit_only=True)
+    assert '-a' not in best
+
+
+def test_insertion_at_an_alignment_end_is_read_as_a_clip():
+    f = hps.terminal_insertions_as_clips
+    assert f("150M") == ("150M", 0)
+    assert f("19I131M") == ("19S131M", 19)
+    assert f("131M19I") == ("131M19S", 19)
+    assert f("10I130M10I") == ("10S130M10S", 20)
+    assert f("5S19I126M") == ("24S126M", 19)
+    assert f("60M3I87M") == ("60M3I87M", 0)
+    # the usual rule then applies: allowed where the reference ends, not inside it
+    assert hps.is_valid_alignment("19S131M", 1, 131, 500)
+    assert not hps.is_valid_alignment("19S131M", 40, 131, 500)

@@ -146,6 +146,41 @@ def get_read_length_from_cigar(cigar):
     parts = re.findall(r'(\d+)([MIS=XH])', cigar)
     return sum(int(num) for num, op in parts)
 
+def terminal_insertions_as_clips(cigar):
+    """
+    Rewrites an insertion at either end of an alignment as a soft clip.
+
+    When BWA is made to align reads end to end, read bases it cannot place at
+    an end of the alignment are reported as an insertion (19I131M) where they
+    would otherwise be clipped (19S131M). No reference base lies on the outer
+    side of such an insertion, so it says the same as a clip: that end of the
+    read is not aligned. Treating it as a clip applies the usual rule (allowed
+    only where the reference ends) and keeps the unaligned bases out of the
+    identity and out of the reading frame.
+
+    Returns the rewritten CIGAR and the number of bases moved from insertion
+    to clip, which the caller subtracts from the edit distance (NM).
+    """
+    ops = [[int(n), op] for n, op in re.findall(r'(\d+)([MIDN=XSHP])', cigar)]
+    moved = 0
+    for end in (0, -1):
+        step = 1 if end == 0 else -1
+        i = end
+        while -len(ops) <= i < len(ops) and ops[i][1] in ('S', 'H'):
+            i += step
+        if -len(ops) <= i < len(ops) and ops[i][1] == 'I':
+            moved += ops[i][0]
+            ops[i][1] = 'S'
+    if not moved:
+        return cigar, 0
+    merged = []
+    for n, op in ops:
+        if merged and op == 'S' and merged[-1][1] == 'S':
+            merged[-1][0] += n
+        else:
+            merged.append([n, op])
+    return "".join(f"{n}{op}" for n, op in merged), moved
+
 def required_alignment_length(read_length, min_aln_len, min_aln_frac):
     """
     Minimum aligned length a read must present to be assigned to a gene.
@@ -265,9 +300,9 @@ def process_sam_file(sam_path, db_lengths, db_sequences, tmp_dir, min_aln_len, m
                     continue
 
                 pos_str = fields[3]
-                cigar = fields[5]
+                cigar, unaligned_end_bases = terminal_insertions_as_clips(fields[5])
                 optional_fields = fields[11:]
-                
+
                 aln_len = get_alignment_length_from_cigar(cigar)
                 if debug_writer:
                     debug_row['aln_len'] = aln_len
@@ -301,6 +336,8 @@ def process_sam_file(sam_path, db_lengths, db_sequences, tmp_dir, min_aln_len, m
                     continue
 
                 num_mismatches = get_nm_tag(optional_fields)
+                if num_mismatches is not None:
+                    num_mismatches -= unaligned_end_bases
                 nuc_pid = 0.0
                 if num_mismatches is not None and aln_len > 0:
                     nuc_pid = ((aln_len - num_mismatches) / aln_len) * 100

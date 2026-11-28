@@ -83,6 +83,25 @@ def run_pipeline(aligner_cmd, samtools_cmd, input_file):
         print(BColors.red(f"An unexpected error occurred while running the pipeline for {input_file}: {e}"), file=sys.stderr)
         sys.exit(1)
 
+def build_aligner_command(threads, db_index_path, input_file, best_hit_only=False, clip_penalty=None):
+    """
+    The bwa mem command for one input file.
+
+    BWA clips a read end when the clipped alignment scores better than the
+    end-to-end one by more than the clipping penalty (-L, 5 in BWA itself). With
+    sequenced reads this removes ends that carry a few mismatches. A high penalty
+    makes BWA align reads end to end, so that identity is judged over the whole
+    read; a read running off the end of the reference is still clipped there.
+    With clip_penalty=None BWA's own default is used.
+    """
+    cmd = ['bwa', 'mem', '-t', str(threads)]
+    if clip_penalty is not None:
+        cmd += ['-L', str(clip_penalty)]
+    if not best_hit_only:
+        cmd.append('-a')
+    return cmd + [db_index_path, input_file]
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="A wrapper to map reads to a reference database using BWA."
@@ -113,6 +132,13 @@ def main():
         action="store_true",
         help="If specified, BWA will only report the single best hit for each read (secondary alignments are discarded)."
     )
+    parser.add_argument(
+        "--clip-penalty",
+        type=int,
+        default=None,
+        help="Penalty for clipping a read end (bwa mem -L). A high value makes BWA align reads end to end. "
+             "(default: BWA's own default, 5)"
+    )
     
     args = parser.parse_args()
 
@@ -139,11 +165,11 @@ def main():
         if args.best_hit_only:
             print(BColors.yellow("\n--- Running in 'best-hit-only' mode. Secondary alignments will be discarded. ---"))
             # BWA command without '-a' to produce primary/secondary alignments
-            aligner_cmd = ['bwa', 'mem', '-t', str(args.threads), db_index_path, input_file]
+            aligner_cmd = build_aligner_command(args.threads, db_index_path, input_file, True, args.clip_penalty)
             # Samtools command to filter unmapped (4) AND secondary (256) alignments. 4+256=260
             samtools_cmd = ['samtools', 'view', '-F', '260', '-', '-o', output_sam_path]
         else:
-            aligner_cmd = ['bwa', 'mem', '-t', str(args.threads), '-a', db_index_path, input_file]
+            aligner_cmd = build_aligner_command(args.threads, db_index_path, input_file, False, args.clip_penalty)
             # Samtools command to only filter unmapped reads (4)
             samtools_cmd = ['samtools', 'view', '-F', '4', '-', '-o', output_sam_path]
         

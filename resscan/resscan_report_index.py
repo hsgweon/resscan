@@ -54,7 +54,7 @@ def fmt(value, decimals):
         return html.escape(str(value)) if value not in (None, '') else ''
 
 def group_members(row):
-    """References accounted for by a HomScan row, most likely first."""
+    """References accounted for by a HomScan row, largest allocated share first."""
     members = []
     for item in (row.get('Allocation_Proportions') or '').split(','):
         if ':' in item:
@@ -111,9 +111,9 @@ def build_index(sample_name, homscan_rows, varscan_rows, uscg_rows, provenance, 
                     f'group of {len(members)}</span>')
             gene_text = f"{top} (group of {len(members)})"
             if family == 'multiple' and top_family:
-                # The group spans several families: link to the page of its most likely member.
+                # The group spans several families: link to the page of the member with the largest share.
                 family_cell = 'several: ' + page_link(top_family, homscan_html_dir, homscan_dir_name)
-                family = f"several ({top_family} most likely)"
+                family = f"several ({top_family} has the largest share)"
         else:
             gene_text = row.get('ARO_Name') or short_name(row.get('ARO', ''))
             gene = html.escape(gene_text)
@@ -194,7 +194,7 @@ def build_index(sample_name, homscan_rows, varscan_rows, uscg_rows, provenance, 
         <div class="section-head"><h2 style="flex: 1;">HomScan: acquired resistance genes</h2>
             <input class="filter no-print" id="hom-filter" type="search" placeholder="Filter by family, gene or drug class"></div>
         <p class="note">One row per gene, or per group of genes the reads cannot tell apart (hover over &ldquo;group of n&rdquo; for the members;
-        the gene named is the most likely one). Copies per cell is the gene's read density divided by the mean density of the
+        the gene named has the largest allocated share, which in large allele families such as KPC or CTX-M is not an allele call). Copies per cell is the gene's read density divided by the mean density of the
         single-copy marker genes. Click a family for the read-level view; click a column heading to sort.</p>
         {'<table class="data sortable" id="hom-table"><thead><tr><th>Gene family</th><th>Gene</th><th>Drug class</th><th class="num">Reads</th><th class="num">Fragments</th><th class="num">Lateral coverage %</th><th class="num">Copies per cell</th><th class="num">Reads per kb per Gb</th></tr></thead><tbody>' + ''.join(hom_body) + '</tbody></table>' if hom_body else '<p class="note">No acquired resistance genes were detected.</p>'}
 
@@ -230,7 +230,7 @@ def main():
     parser = argparse.ArgumentParser(description="Writes the per-sample overview page that links the HomScan and VarScan reports.")
     parser.add_argument("--output-prefix", required=True, help="The run's output prefix (the results directory), as given to resscan -o.")
     parser.add_argument("--sample-name", default=None, help="Sample name for the heading. Default: the prefix name.")
-    parser.add_argument("--metadata", default=None, help="Database metadata TSV, used to name the most likely member of grouped rows.")
+    parser.add_argument("--metadata", default=None, help="Database metadata TSV, used to name the member of a grouped row with the largest allocated share.")
     args = parser.parse_args()
 
     results_dir = os.path.abspath(args.output_prefix)

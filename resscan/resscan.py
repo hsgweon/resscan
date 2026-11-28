@@ -156,6 +156,7 @@ def get_data_path(filename):
 
 MATE_SUFFIX = re.compile(r'^(?P<stem>.+)[._-]R?(?P<mate>[12])(?:_001)?$')
 FASTQ_EXTENSIONS = ('.fastq.gz', '.fq.gz', '.fastq', '.fq')
+BWA_DEFAULT_CLIP_PENALTY = 5
 
 
 def run_stem_of(path):
@@ -276,6 +277,7 @@ def main():
     parser.add_argument("--homscan-gene-types", default='H', help="Comma-delimited list of gene types for homscan (e.g., 'H,K'). Default: 'H'")
     parser.add_argument("--varscan-gene-types", default='V,R', help="Comma-delimited list of variant types for varscan (e.g., 'V,R,O'). Default: 'V,R'")
     parser.add_argument("--homscan-pid-type", choices=['protein', 'nucleotide'], default='protein', help="PID type to use for homscan filtering. Default: protein")
+    parser.add_argument("--homscan-clip-penalty", type=int, default=100, help="Penalty for clipping a read end in the alignments HOMSCAN reads (bwa mem -L). The default makes BWA align reads end to end, so identity is judged over the whole read. With 5, BWA's own default, HOMSCAN reads the same alignments as VARSCAN and reads are mapped once. Default: 100")
     
     # MAP Resolver Arguments
     map_group = parser.add_argument_group('MAP Resolver Arguments', 'Options for the Maximum A Posteriori abundance resolver.')
@@ -415,6 +417,7 @@ def main():
         f.write(f"Param_homscan_min_aln_frac\t{args.homscan_min_aln_frac}\n")
         f.write(f"Param_homscan_pid_cutoff\t{args.homscan_pid_cutoff}\n")
         f.write(f"Param_homscan_pid_type\t{args.homscan_pid_type}\n")
+        f.write(f"Param_homscan_clip_penalty\t{args.homscan_clip_penalty}\n")
         f.write(f"Param_varscan_pid_cutoff\t{args.varscan_pid_cutoff}\n")
         f.write(f"Param_consensus_cutoff\t{args.consensus_cutoff}\n")
         f.write(f"Param_map_metric_column\t{args.map_metric_column}\n")
@@ -423,13 +426,18 @@ def main():
     src_dir = Path(__file__).parent.resolve()
     tmp_dir = main_output_dir / "tmp"
     resscan_tmp = tmp_dir / "resscan"
+    # HomScan reads alignments made end to end; VarScan reads BWA's default (locally
+    # clipped) alignments, because an insertion or deletion near a read end is turned
+    # into mismatches when the read is forced to align end to end.
+    separate_homscan_mapping = args.homscan_clip_penalty != BWA_DEFAULT_CLIP_PENALTY
+    homscan_map_tmp = tmp_dir / "resscan_endtoend" if separate_homscan_mapping else resscan_tmp
     scgscan_tmp = tmp_dir / "scgscan"
     homscan_tmp = tmp_dir / "homscan"
     varscan_tmp = tmp_dir / "varscan"
     homscan_html_dir = main_output_dir / f"{output_prefix_name}_homscan_html"
     varscan_html_dir = main_output_dir / f"{output_prefix_name}_varscan_html"
 
-    for d in [resscan_tmp, scgscan_tmp, homscan_tmp, varscan_tmp, homscan_html_dir, varscan_html_dir]:
+    for d in [resscan_tmp, homscan_map_tmp, scgscan_tmp, homscan_tmp, varscan_tmp, homscan_html_dir, varscan_html_dir]:
         d.mkdir(parents=True, exist_ok=True)
 
     # ==========================================================================
@@ -440,6 +448,10 @@ def main():
         # BWA map for CARD
         amr_map_cmd = [sys.executable, str(src_dir / "resscan_map_reads_bwa.py"), "-i", input_fastqs_str, "--db", str(db_card), "--tmp-dir", str(resscan_tmp), "-t", str(args.threads)]
         if not run_command(amr_map_cmd): sys.exit(1)
+        if separate_homscan_mapping:
+            homscan_map_cmd = [sys.executable, str(src_dir / "resscan_map_reads_bwa.py"), "-i", input_fastqs_str, "--db", str(db_card), "--tmp-dir", str(homscan_map_tmp), "-t", str(args.threads),
+                               "--clip-penalty", str(args.homscan_clip_penalty)]
+            if not run_command(homscan_map_cmd): sys.exit(1)
 
         # DIAMOND map for SCG
         scg_map_cmd = [sys.executable, str(src_dir / "scgscan_map_reads_diamond.py"), "-i", input_fastqs_str, "--db", str(db_scg), "--tmp-dir", str(scgscan_tmp), "-t", str(args.threads)]
@@ -483,6 +495,7 @@ def main():
     # Define dynamic file paths for downstream steps
     sam_files = [resscan_tmp / f"{f.name}.sam" for f in fastq_files]
     sam_files_str = ",".join(map(str, sam_files))
+    homscan_sam_files = [homscan_map_tmp / f"{f.name}.sam" for f in fastq_files]
     homscan_hits_files = [homscan_tmp / f"{s.name}_hits.tsv" for s in sam_files]
     homscan_hits_files_str = ",".join(map(str, homscan_hits_files))
 
@@ -492,7 +505,7 @@ def main():
     log_boxed_header("HomScan", Colors.HEADER)
 
     if not args.skip_to_tabulate:
-        valid_sam_files = [str(p) for p in sam_files if file_exists_and_is_not_empty(p)]
+        valid_sam_files = [str(p) for p in homscan_sam_files if file_exists_and_is_not_empty(p)]
         if valid_sam_files:
             homscan_process_cmd = [
                 sys.executable, str(src_dir / "homscan_process_sam.py"), "-i", ",".join(valid_sam_files), "--db", str(db_card),
