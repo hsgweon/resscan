@@ -233,7 +233,7 @@ The pipeline uses two fundamental units for these calculations: **Reads** and **
 * A **Read** is a single sequence from a FASTQ file.
 * A **Fragment** represents the original piece of DNA sequenced. For paired-end data, the two reads (R1 and R2) from the same DNA fragment are counted as a single fragment. 
 
-The primary metric for interpreting AMR abundance in this pipeline is **RPKPMC**, which estimates the copy number of a gene per million bacterial cells. This is the **signature metric** of the pipeline and the default used by the MAP algorithm for the most accurate abundance estimation (configurable). RPKPMC is preferred over its fragment-based counterpart FPKPMC because, per kilobase, read counting tracks gene copy number without the length- and insert-size bias that fragment counting carries into between-gene and cross-library comparisons; the two are otherwise interchangeable and both are reported.
+The primary metric for interpreting AMR abundance in this pipeline is **RPKPC**, copies of a gene per bacterial cell; **RPKPMC** is the same quantity per million cells, for readers who prefer whole numbers. Read-based counting is preferred over its fragment-based counterpart (FPKPC) because, per kilobase, read counting tracks gene copy number without the length- and insert-size bias that fragment counting carries into between-gene and cross-library comparisons; both are reported.
 
 | Metric | Calculation | Interpretation |
 | :--- | :--- | :--- |
@@ -289,17 +289,19 @@ chosen metric column is entirely `NA` and falls back automatically (to `RPKG`, t
 ## Understanding the MAP Resolver
 The most challenging aspect of quantifying AMR genes from metagenomes is handling ambiguous reads—reads that map with high identity to multiple different but highly similar reference genes.
 
-ResScan first keeps such reads together: a read that matches several references at or above the identity threshold counts once, towards the group of references it matches, so the abundance of the group is measured without loss or double counting. The ***Maximum A Posteriori (MAP)*** resolver then apportions each group among its candidate genes with an iterative expectation-maximisation-like algorithm, giving more to candidates that also have reads matching them alone. `Top_ARO` is the candidate with the largest share and `Allocation_Proportions` lists every share.
+ResScan first keeps such reads together: a read that matches several references at or above the identity threshold counts once, towards the group of references it matches, so the abundance of the group is measured without loss or double counting. By default (`--homscan-ambiguity best-match`) the group is limited to the references the read matches most closely: those with the fewest differences over the part of the read aligned to all of them, ties kept. A read identical to two alleles and one base away from a third is therefore grouped with the two. The ***Maximum A Posteriori (MAP)*** resolver then apportions each group among its candidate genes with an iterative expectation-maximisation-like algorithm, giving more to candidates that also have reads matching them alone, and runs until the shares no longer change (at most `--map-max-iterations` rounds). `Top_ARO` is the candidate with the largest share and `Allocation_Proportions` lists every share.
 
-**What the MAP result can and cannot tell you.** The apportioning is only as good as the unique evidence behind it.
+**Alleles.** `[prefix]_homscan_alleles.tsv` has one row per reference with reads: the reads and copies per cell it receives (those it has alone plus its share of every group it belongs to) and its share of its gene family's copies per cell. An allele is reported (`Reported` = `yes`) when that share is at least 5% (`--allele-min-share`). A sample carrying one allele of a family usually also has small shares on its nearest neighbours; the threshold keeps those out while keeping a second allele present at a tenth of the first.
 
--   Where genes are different enough for many reads to match one of them alone (for example *sul1* and *sul2*, or genes from different families), the shares are reliable.
--   In large families of near-identical alleles (KPC, CTX-M, TEM, SHV, OXA-48-like and similar), almost every short read matches tens to hundreds of alleles, and the few reads that match a single allele are often reads with a sequencing error. The shares, and therefore `Top_ARO`, are then decided by very few reads and **must not be read as an allele call**. In a simulation with an exact *bla*KPC-2 gene, every read matched about 210 KPC alleles; the total for the KPC family was within 10% of the truth, but the largest share went to a different allele.
--   The abundance of the group or family as a whole does not depend on the apportioning, and is the quantity to rely on. In the same simulation, copies per cell per gene family were a median of 0.94 of the true value across 18 families.
+**What the allele result can and cannot tell you.**
 
-This is a property of short reads, not of the algorithm: choosing the best-matching reference per read gives ties across the same alleles. Identifying an allele needs longer reads or an assembled gene.
+-   The total for a gene family does not depend on the apportioning and is the most robust quantity.
+-   An allele is named from the reads that tell it apart from its neighbours. With very few reads in a family, an allele name is tentative.
+-   An allele not in CARD is reported as its closest CARD allele. ResScan cannot tell a new variant from the CARD allele it most resembles; VarScan reports known mutations, not new ones.
 
-**A note on `--map-metric-column`.** The resolver distributes each ambiguous read across its candidate genes *in proportion* to their current abundance estimates. Because the allocation is proportional, any **per-sample** scaling factor cancels out — so the depth- and cell-normalised metrics (`…G`, `…M`, `…PC`, `…PMC`) all give **identical** MAP results as their per-kilobase base (`RPK` or `FPK`). In practice the choice of column therefore only selects **read- vs fragment-based** counting (which differ by each gene's reads-per-fragment ratio) and **per-kilobase vs raw** counting. The default `RPKPMC` is read-based and per-kilobase, matching the pipeline's signature metric.
+`--homscan-ambiguity threshold` keeps every reference above the identity threshold in the group, as in earlier versions.
+
+**A note on `--map-metric-column`.** The resolver distributes each ambiguous read across its candidate genes *in proportion* to their current abundance estimates. Because the allocation is proportional, any **per-sample** scaling factor cancels out — so the depth- and cell-normalised metrics (`…G`, `…M`, `…PC`, `…PMC`) all give **identical** MAP results as their per-kilobase base (`RPK` or `FPK`). In practice the choice of column therefore only selects **read- vs fragment-based** counting (which differ by each gene's reads-per-fragment ratio) and **per-kilobase vs raw** counting. The default `RPKPMC` is read-based and per-kilobase, and gives the same result as `RPKPC`.
 
 **A note on the scale of the priors.** The priors are added to the abundance estimates in the units of the metric column: each weight in the priors file contributes `weight × --map-prior-strength × 0.1`, and the baseline contributes `--map-base-prior × 0.000001`. Their influence therefore depends on how large the values in that column are. With the default `RPKPMC`, abundances are typically in the thousands or more, so a prior only decides between candidates that have little or no unique evidence of their own.
 
@@ -345,6 +347,7 @@ resscan -i <INPUT_FILES> -o <OUTPUT_PREFIX> --card <DB_DIR> [OPTIONS]
 | `--homscan-min-aln-frac` | Minimum fraction of a read's own length that must align for a HomScan hit. At `0.5` per-kilobase abundance is unbiased at any read length. `0` disables. | `0.5` |
 | `--homscan-min-aln-len` | Absolute floor (bp) on aligned length. Applied together with the fraction; the stricter governs. Reads shorter than this can never be assigned. | `40` |
 | `--homscan-clip-penalty` | Penalty for clipping a read end in the alignments HomScan reads (`bwa mem -L`). The default makes BWA align reads end to end, so identity is judged over the whole read. With `5`, BWA's own default, HomScan reads the same alignments as VarScan, as in earlier versions, and reads are mapped once. | `100` |
+| `--homscan-ambiguity` | References a read is grouped with when it passes the identity threshold for several: only those with the fewest differences over the part of the read aligned to all of them, ties kept (`best-match`), or all of them (`threshold`, as in earlier versions). See "Understanding the MAP Resolver". | `best-match` |
 | `--homscan-gene-types` | Comma-separated list of gene types for HomScan (e.g., 'H,K'). | `H` |
 | `--varscan-gene-types` | Comma-separated list of variant types for VarScan (e.g., 'V,R,O'). | `V,R` |
 
@@ -390,6 +393,8 @@ required aligned length = max(--homscan-min-aln-len, --homscan-min-aln-frac x re
 | `--map-metric-column` |	The numeric column to use for MAP abundance resolution.	| RPKPMC |
 | `--map-base-prior` |	Baseline prior 'pseudo-count'.	| 1.0 |
 | `--map-prior-strength` |	Multiplier for the influence of the priors file. | 1.0 |
+| `--map-max-iterations` |	Most rounds the MAP resolver runs; it stops earlier once the shares have settled. | 10000 |
+| `--allele-min-share` |	Smallest share of its gene family's copies per cell for an allele to be reported in `[prefix]_homscan_alleles.tsv` (0.0-1.0). | 0.05 |
 
 #### **Performance & Control**
 | Flag | Description |
@@ -510,6 +515,7 @@ single-copy-marker table whose `ALL_USCGs` row is the per-cell normalisation den
 | File / Directory | Description |
 | :--- | :--- |
 | `[prefix]_homscan.tsv` | ***(Primary Homology Result)*** The homology-based quantitative report. One row per gene (ARO) or per gene family (`multiple` rows for ambiguous reads). Includes all normalised metrics, inline annotation (ARO_Name, Drug_Class, Resistance_Mechanism), and MAP columns (`Top_ARO`, the candidate with the largest share, and `Allocation_Proportions`; see "Understanding the MAP Resolver" for how far these can be trusted). |
+| `[prefix]_homscan_alleles.tsv` | ***(Alleles)*** One row per reference (allele) with reads: reads and copies per cell allocated to it, its share of its gene family, and whether it is reported (share of at least `--allele-min-share`, 5% by default). See "Understanding the MAP Resolver". |
 | `[prefix]_homscan_detailed.tsv` | ***(Detailed Homology Report)*** The same data before ambiguous rows are collapsed, showing each distinct `multiple[ARO_x\|ARO_y]` combination explicitly. Includes gene length and all normalised metrics with inline annotation. |
 | `[prefix]_varscan.tsv` | ***(Primary Variant Result)*** The final, normalised summary table for confirmed resistance variant detection, with inline annotation. |
 | `[prefix]_index.html` | ***(Start here)*** Sample overview page: summary figures, sortable tables of the HomScan and VarScan results with links to the pages below, the marker-gene table and the run provenance. |
@@ -635,7 +641,7 @@ Once batch processing is complete, use the aggregator to consolidate individual 
 resscan_aggregate -s samplesheet.csv -i project_results -o project_summary -p Project_Name
 ```
 
-The aggregator generates separate pivoted TSV files for each metric (e.g., `Project_Name_homscan_FPKPMC.tsv`). These tables use Sample IDs as columns and Gene metadata as rows. Missing values (genes not detected in a sample) are automatically filled with 0.
+The aggregator generates separate pivoted TSV files for each metric (e.g., `Project_Name_homscan_RPKPC.tsv`); the allele tables give `Project_Name_homscan_alleles_RPKPC.tsv`, `..._Reads_Allocated.tsv` and `..._Share_of_Family_%.tsv`. These tables use Sample IDs as columns and Gene metadata as rows. Missing values (genes not detected in a sample) are automatically filled with 0.
 
 **Output Data:**
 
@@ -703,6 +709,8 @@ pytest tests
 **The per-cell denominator is more accurate, which raises per-cell values by a further 10% or so.** Five markers that attract reads from related genes (*rpoA*, *rpoB*, *cysS*, *hisS*, *valS*) are no longer used, leaving 35, and a marker read must now have at least half its length aligned, as an AMR read must. On simulated genomes the denominator was a median of 14% too high before these changes and is 2.6% too high after them (see "Single-copy-gene normalisation"). This part of the change depends on the organisms in the sample, so results from earlier versions cannot be converted exactly: re-run them.
 
 **HomScan reads are aligned end to end, which raises AMR gene abundances on real data.** BWA clips the end of a read when that end carries a few mismatches, and HomScan does not count a read clipped inside a gene. With sequenced reads this discarded 15 to 20% of the reads that otherwise met every criterion, and copies per cell were correspondingly low: a median of 0.79 and 0.85 of the true value in two sequenced mock communities. For HomScan, BWA is now run with a high clipping penalty (`--homscan-clip-penalty`, default 100), so reads align over their whole length and percent identity is judged over the whole read; the same two communities give 0.90 and 0.93. Results on simulated reads are unchanged. On real metagenomes HomScan abundances rise: by about 5% (2 to 10%) in 36 hospital sink-drain samples, and by about 30% in 210 river sediments, where resistance genes are rare and most of the added reads come from efflux-pump and *rpoB* families. The rule on clipping itself is unchanged: a read may be clipped only where it runs off the end of the reference. When aligning end to end, BWA reports a read end it cannot place as an insertion at the end of the alignment; HomScan treats such an insertion as a clip, so the same rule applies to it. VarScan continues to read BWA's default alignments, because an insertion or deletion near the end of a read is turned into mismatches when the read is forced to align end to end, and could then be read as a mutation; its results are unchanged. Reads are therefore mapped to CARD twice, which adds a few minutes per sample. `--homscan-clip-penalty 5` reproduces the earlier HomScan behaviour.
+
+**Alleles are named more reliably, and reported in their own table.** A read that passes the identity threshold for several references is now grouped only with those it matches most closely (`--homscan-ambiguity best-match`), and the MAP resolver runs until its shares settle rather than for a fixed 50 rounds (`--map-max-iterations`). A new table, `[prefix]_homscan_alleles.tsv`, gives each allele's copies per cell and share of its gene family, and reports alleles holding at least 5% of their family (`--allele-min-share`). `--homscan-ambiguity threshold --map-max-iterations 50` reproduces the earlier shares.
 
 Other changes:
 

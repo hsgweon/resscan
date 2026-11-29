@@ -18,6 +18,7 @@ sys.path.insert(0, str(PKG.parent))
 from resscan import varscan_process_sam as vps          # noqa: E402
 from resscan import homscan_process_sam as hps          # noqa: E402
 from resscan import scgscan_quantify_from_diamond as sq  # noqa: E402
+from resscan import homscan_tabulate_and_normalise as htn  # noqa: E402
 
 CODONS = {'S': 'TCG', 'L': 'TTA', 'D': 'GAC', 'N': 'AAT'}
 
@@ -238,3 +239,44 @@ def test_insertion_at_an_alignment_end_is_read_as_a_clip():
     # the usual rule then applies: allowed where the reference ends, not inside it
     assert hps.is_valid_alignment("19S131M", 1, 131, 500)
     assert not hps.is_valid_alignment("19S131M", 40, 131, 500)
+
+
+def test_best_match_keeps_only_exact_ties():
+    def hit(read, ref, diffs, span=(0, 150)):
+        return {"query_id": read, "ARO_matched": ref, "_span": span, "_diffs": diffs}
+    hits = [hit("r1", "A", []), hit("r1", "B", [70]), hit("r1", "C", []),             # identical to A and C, one base off B
+            hit("r2", "A", [5, 90]), hit("r2", "B", [40, 90]),                         # equally far from both
+            hit("r3", "A", [10], span=(0, 150)), hit("r3", "B", [], span=(30, 150)),   # A differs only where B has no bases: a tie
+            hit("r5", "A", [100], span=(0, 150)), hit("r5", "B", [], span=(30, 150)),  # A differs within the shared stretch
+            hit("r4", "B", [1, 2, 3])]
+    kept, per_read = hps.keep_best_matches(hits)
+    assert [(h["query_id"], h["ARO_matched"]) for h in kept] == [("r1", "A"), ("r1", "C"), ("r2", "A"), ("r2", "B"), ("r3", "A"), ("r3", "B"), ("r5", "B"), ("r4", "B")]
+    assert dict(per_read) == {"r1": 2, "r2": 2, "r3": 2, "r5": 1, "r4": 1}
+
+
+def test_read_differences_in_read_coordinates():
+    ref = "ACGTACGTAC"
+    assert hps.read_differences("10M", 1, "ACGTACGTAC", ref, False) == (0, 10, [])
+    assert hps.read_differences("3S7M", 1, "GGGACGTACG", ref, False) == (3, 10, [])
+    # reverse-strand alignment: SEQ is reverse-complemented, positions are turned back to the read as sequenced
+    assert hps.read_differences("10M", 1, "ACGTTCGTAC", ref, True) == (0, 10, [5])
+    assert hps.read_differences("8M2S", 1, "ACGTACGTGG", ref, True) == (2, 10, [])
+
+
+def test_allele_shares_are_taken_within_each_family():
+    family = {"ARO_1__a1__H": "F", "ARO_2__a2__H": "F", "ARO_3__a3__H": "F", "ARO_9__g9__H": "G"}
+    names = {k: {"ARO_Name": k.split("__")[1]} for k in family}
+    rows = [
+        {"Read_Count": 10, "RPKPC": 1.0, "Allocation_Proportions": "ARO_1__a1__H:100.0%"},        # reads matching a1 alone
+        {"Read_Count": 100, "RPKPC": 9.0, "Allocation_Proportions": "ARO_1:60.0%,ARO_2:36.0%,ARO_3:4.0%"},
+        {"Read_Count": 5, "RPKPC": 0.5, "Allocation_Proportions": "ARO_9__g9__H:100.0%"},         # another family
+        {"Read_Count": 3, "RPKPC": 0.3, "Allocation_Proportions": "No Evidence"},
+    ]
+    out = {r["ARO"]: r for r in htn.allele_table(rows, family, names, 0.05)}
+    assert set(out) == {"ARO_1", "ARO_2", "ARO_3", "ARO_9"}
+    assert out["ARO_1"]["RPKPC"] == pytest.approx(1.0 + 5.4) and out["ARO_1"]["Reads_Allocated"] == 70.0
+    assert out["ARO_1"]["Share_of_Family_%"] == 64.0 and out["ARO_1"]["Reported"] == "yes"
+    assert out["ARO_2"]["Share_of_Family_%"] == 32.4 and out["ARO_2"]["Reported"] == "yes"
+    assert out["ARO_3"]["Share_of_Family_%"] == 3.6 and out["ARO_3"]["Reported"] == "no"     # below 5%
+    assert out["ARO_9"]["Share_of_Family_%"] == 100.0 and out["ARO_9"]["ARO_Name"] == "g9"
+    assert htn.allele_table(rows, family, names, 0.03)[2]["Reported"] == "yes"

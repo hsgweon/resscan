@@ -107,7 +107,7 @@ def get_annotation(aro, list_of_hits, aro_to_annotation):
     if aro.startswith("multiple["):
         constituent_aros = ARO_PATTERN.findall(aro)
     elif aro == "multiple":
-        constituent_aros = list({h['ARO_matched'] for h in list_of_hits})
+        constituent_aros = sorted({h['ARO_matched'] for h in list_of_hits})
     else:
         constituent_aros = [aro]
 
@@ -233,8 +233,14 @@ def aggregate_for_clean_summary(hits_by_final_category):
         clean_hit_groups[clean_key].extend(list_of_hits)
     return clean_hit_groups
 
-def run_map_solver(detailed_results, metric_col, priors, base_prior, prior_strength):
-    """Runs an EM-like iterative solver to distribute ambiguous read abundance across AROs."""
+def run_map_solver(detailed_results, metric_col, priors, base_prior, prior_strength, max_iterations=50, tolerance=1e-9):
+    """Runs an EM-like iterative solver to distribute ambiguous read abundance across AROs.
+
+    Each round shares the abundance of every group of references a read is
+    ambiguous between in proportion to the references' current estimates, and
+    stops when no estimate changes by more than `tolerance` (a fraction of the
+    total abundance) or after `max_iterations` rounds.
+    """
     print(BColors.cyan(f"--- Running MAP solver using metric: {metric_col} ---"))
 
     def get_val(row, col):
@@ -288,7 +294,8 @@ def run_map_solver(detailed_results, metric_col, priors, base_prior, prior_stren
         return dict(static_abun)
 
     final_abun = dict(static_abun)
-    for _ in range(50):
+    total = sum(static_abun.values()) + sum(val for _, val in ambiguous)
+    for _ in range(max_iterations):
         prev = dict(final_abun)
         ambig_contrib = defaultdict(float)
         for aros, val in ambiguous:
@@ -299,7 +306,7 @@ def run_map_solver(detailed_results, metric_col, priors, base_prior, prior_stren
                 ambig_contrib[a] += val * p
 
         new_abun = {a: static_abun[a] + ambig_contrib.get(a, 0.0) for a in all_aros_list}
-        if all(abs(new_abun.get(a, 0) - prev.get(a, 0)) < 1e-6 for a in all_aros_list):
+        if all(abs(new_abun.get(a, 0) - prev.get(a, 0)) <= tolerance * total for a in all_aros_list):
             final_abun = new_abun
             break
         final_abun = new_abun
@@ -331,6 +338,66 @@ def get_map_allocation(family, detailed_results, final_abun):
         alloc = "No Evidence"
 
     return top_aro, alloc
+
+def allele_table(clean_results, aro_to_family, aro_to_annotation, min_share):
+    """
+    One row per reference (allele) with reads in the sample. A reference's reads and
+    copies per cell are those of the rows it has alone plus its MAP share of every group
+    row it belongs to. Its share is taken within its own gene family (CARD's
+    AMR_Gene_Family for the reference), and the allele is reported when that share is at
+    least min_share.
+    """
+    by_number = {}
+    for sid, family in aro_to_family.items():
+        by_number.setdefault(sid.split('__')[0], (family, aro_to_annotation.get(sid, {}).get('ARO_Name', 'N/A')))
+
+    reads, copies = defaultdict(float), defaultdict(float)
+    for row in clean_results:
+        for item in (row.get('Allocation_Proportions') or '').split(','):
+            if ':' not in item:
+                continue
+            reference, share = item.rsplit(':', 1)
+            try:
+                fraction = float(share.strip().rstrip('%')) / 100
+            except ValueError:
+                continue
+            number = reference.strip().split('__')[0]
+            if number not in by_number:
+                continue
+            reads[number] += float(row.get('Read_Count') or 0) * fraction
+            copies[number] += float(row.get('RPKPC') or 0) * fraction
+
+    family_total = defaultdict(float)
+    for number, value in copies.items():
+        family_total[by_number[number][0]] += value
+
+    rows = []
+    for number, value in copies.items():
+        family, name = by_number[number]
+        share = value / family_total[family] if family_total[family] > 0 else 0.0
+        if share <= 0:
+            continue
+        # The rule is applied to the share as written (one decimal), so the table never
+        # shows a share at the threshold that is not reported.
+        percent = round(share * 100, 1)
+        rows.append({"AMR_Gene_Family": family, "ARO": number, "ARO_Name": name,
+                     "Reads_Allocated": round(reads[number], 2), "RPKPC": value,
+                     "Share_of_Family_%": percent,
+                     "Reported": "yes" if percent >= round(min_share * 100, 1) else "no"})
+    rows.sort(key=lambda r: (r["AMR_Gene_Family"], -r["Share_of_Family_%"], r["ARO"]))
+    return rows
+
+def write_allele_file(rows, output_path):
+    """Writes the allele table."""
+    print(BColors.cyan(f"--- Writing allele table to: {output_path} ---"))
+    header = ["AMR_Gene_Family", "ARO", "ARO_Name", "Reads_Allocated", "RPKPC", "Share_of_Family_%", "Reported"]
+    try:
+        with open(output_path, 'w', newline='') as f:
+            writer = csv.DictWriter(f, fieldnames=header, delimiter='\t')
+            writer.writeheader()
+            writer.writerows(rows)
+    except IOError as e:
+        print(BColors.red(f"Error writing allele table: {e}"), file=sys.stderr)
 
 def write_summary_file(results, output_path, include_gene_length=False, include_map_cols=False):
     """Writes a normalised summary file."""
@@ -392,11 +459,13 @@ def main():
     parser.add_argument("--map-priors-file", default=None, help="Path to a tab-separated file of priors for the MAP solver.")
     parser.add_argument("--map-metric-column", default='RPKPMC', help="The numeric column to use for MAP abundance resolution. Default: RPKPMC. (MAP allocates ambiguous reads in proportion, so per-sample normalisations — the …G/…M/…PC/…PMC scalings — cancel; this choice effectively only selects read- vs fragment-based and per-kb vs raw counting.)")
     parser.add_argument("--map-base-prior", type=float, default=1.0, help="Baseline prior pseudo-count. Default: 1.0")
+    parser.add_argument("--map-max-iterations", type=int, default=10000, help="Most rounds the MAP solver runs; it stops earlier once the estimates have settled. Default: 10000")
     parser.add_argument("--map-prior-strength", type=float, default=1.0, help="Multiplier for the influence of the priors file. Default: 1.0")
+    parser.add_argument("--allele-min-share", type=float, default=0.05, help="Smallest share of its gene family's copies per cell for an allele to be reported in the allele table (0.0-1.0). Default: 0.05")
     args = parser.parse_args()
 
-    if not 0.0 <= args.pid_cutoff <= 1.0 or not 0.0 <= args.consensus <= 1.0:
-        print(BColors.red("Error: --pid-cutoff and --consensus must be fractions between 0.0 and 1.0."), file=sys.stderr)
+    if not 0.0 <= args.pid_cutoff <= 1.0 or not 0.0 <= args.consensus <= 1.0 or not 0.0 <= args.allele_min_share <= 1.0:
+        print(BColors.red("Error: --pid-cutoff, --consensus and --allele-min-share must be fractions between 0.0 and 1.0."), file=sys.stderr)
         sys.exit(1)
 
     input_files_list = [f.strip() for f in args.input_files.split(',') if f.strip()]
@@ -431,7 +500,7 @@ def main():
         clean_hit_groups, aro_to_length, aro_to_annotation,
         uscg_rpk, uscg_fpk, total_bases, total_reads, total_fragments, eff_len_offset)
 
-    final_abun = run_map_solver(detailed_normalised_results, args.map_metric_column, priors, args.map_base_prior, args.map_prior_strength)
+    final_abun = run_map_solver(detailed_normalised_results, args.map_metric_column, priors, args.map_base_prior, args.map_prior_strength, args.map_max_iterations)
 
     for row in clean_normalised_results:
         if row['aro'] == 'multiple':
@@ -445,10 +514,14 @@ def main():
     clean_output_path = os.path.join(args.tmp_dir, f"{args.output_prefix}_homscan.tsv")
     write_summary_file(clean_normalised_results, clean_output_path, include_gene_length=False, include_map_cols=True)
 
+    allele_output_path = os.path.join(args.tmp_dir, f"{args.output_prefix}_homscan_alleles.tsv")
+    write_allele_file(allele_table(clean_normalised_results, aro_to_family, aro_to_annotation, args.allele_min_share), allele_output_path)
+
     print(BColors.green("\n\n--- All Processing Complete ---"))
     print("The following output files were generated:")
     print(f"- {detailed_output_path}")
     print(f"- {clean_output_path}")
+    print(f"- {allele_output_path}")
 
 if __name__ == "__main__":
     main()

@@ -277,6 +277,7 @@ def main():
     parser.add_argument("--homscan-gene-types", default='H', help="Comma-delimited list of gene types for homscan (e.g., 'H,K'). Default: 'H'")
     parser.add_argument("--varscan-gene-types", default='V,R', help="Comma-delimited list of variant types for varscan (e.g., 'V,R,O'). Default: 'V,R'")
     parser.add_argument("--homscan-pid-type", choices=['protein', 'nucleotide'], default='protein', help="PID type to use for homscan filtering. Default: protein")
+    parser.add_argument("--homscan-ambiguity", choices=['threshold', 'best-match'], default='best-match', help="References a read is reported with when it passes the identity threshold for several: only those with the fewest differences over the part of the read aligned to all of them, ties kept (best-match), or all of them (threshold). Default: best-match")
     parser.add_argument("--homscan-clip-penalty", type=int, default=100, help="Penalty for clipping a read end in the alignments HOMSCAN reads (bwa mem -L). The default makes BWA align reads end to end, so identity is judged over the whole read. With 5, BWA's own default, HOMSCAN reads the same alignments as VARSCAN and reads are mapped once. Default: 100")
     
     # MAP Resolver Arguments
@@ -285,6 +286,8 @@ def main():
     map_group.add_argument("--map-metric-column", default='RPKPMC', help="The numeric column from the homscan report to use for MAP abundance resolution. Default: RPKPMC. (MAP allocates ambiguous reads in proportion, so per-sample normalisations — the …G/…M/…PC/…PMC scalings — cancel; this choice effectively only selects read- vs fragment-based and per-kb vs raw counting.)")
     map_group.add_argument("--map-base-prior", type=float, default=1.0, help="Baseline prior 'pseudo-count' for genes NOT in the priors file. Default: 1.0")
     map_group.add_argument("--map-prior-strength", type=float, default=1.0, help="Multiplier for the influence of the priors file. Default: 1.0")
+    map_group.add_argument("--map-max-iterations", type=int, default=10000, help="Most rounds the MAP solver runs; it stops earlier once the estimates have settled. Default: 10000")
+    map_group.add_argument("--allele-min-share", type=float, default=0.05, help="Smallest share of its gene family's copies per cell for an allele to be reported in [prefix]_homscan_alleles.tsv (0.0-1.0). Default: 0.05")
 
     # Control Flow Arguments
     parser.add_argument("--skip-mapping", action="store_true", help="Skip mapping and start from homscan/varscan.")
@@ -346,9 +349,11 @@ def main():
                 files_to_remove = [
                     main_output_dir / "tmp" / "homscan" / f"{output_prefix_name}_homscan.tsv",
                     main_output_dir / "tmp" / "homscan" / f"{output_prefix_name}_homscan_detailed.tsv",
+                    main_output_dir / "tmp" / "homscan" / f"{output_prefix_name}_homscan_alleles.tsv",
                     main_output_dir / "tmp" / "varscan" / f"{output_prefix_name}_varscan.tsv",
                     main_output_dir / f"{output_prefix_name}_homscan.tsv",
                     main_output_dir / f"{output_prefix_name}_homscan_detailed.tsv",
+                    main_output_dir / f"{output_prefix_name}_homscan_alleles.tsv",
                     main_output_dir / f"{output_prefix_name}_varscan.tsv",
                 ]
                 for f in files_to_remove:
@@ -418,9 +423,12 @@ def main():
         f.write(f"Param_homscan_pid_cutoff\t{args.homscan_pid_cutoff}\n")
         f.write(f"Param_homscan_pid_type\t{args.homscan_pid_type}\n")
         f.write(f"Param_homscan_clip_penalty\t{args.homscan_clip_penalty}\n")
+        f.write(f"Param_homscan_ambiguity\t{args.homscan_ambiguity}\n")
         f.write(f"Param_varscan_pid_cutoff\t{args.varscan_pid_cutoff}\n")
         f.write(f"Param_consensus_cutoff\t{args.consensus_cutoff}\n")
         f.write(f"Param_map_metric_column\t{args.map_metric_column}\n")
+        f.write(f"Param_map_max_iterations\t{args.map_max_iterations}\n")
+        f.write(f"Param_allele_min_share\t{args.allele_min_share}\n")
 
     # Define all sub-directories and script paths
     src_dir = Path(__file__).parent.resolve()
@@ -513,6 +521,7 @@ def main():
                 "--gene-types", args.homscan_gene_types,
                 "--pid-cutoff", str(args.homscan_pid_cutoff),
                 "--pid-type", args.homscan_pid_type,
+                "--ambiguity", args.homscan_ambiguity,
                 "--min-aln-len", str(args.homscan_min_aln_len),
                 "--min-aln-frac", str(args.homscan_min_aln_frac)
             ]
@@ -533,6 +542,8 @@ def main():
             "--map-metric-column", args.map_metric_column,
             "--map-base-prior", str(args.map_base_prior),
             "--map-prior-strength", str(args.map_prior_strength),
+            "--map-max-iterations", str(args.map_max_iterations),
+            "--allele-min-share", str(args.allele_min_share),
         ]
         if args.map_priors_file:
             homscan_tabulate_cmd.extend(["--map-priors-file", args.map_priors_file])

@@ -27,6 +27,9 @@ FINAL_HEADERS = {
         "RPK", "FPK", "RPKG", "FPKG", "RPKM", "FPKM",
         "RPKPC", "FPKPC", "RPKPMC", "FPKPMC", "RPKPGC", "FPKPGC"
     ],
+    "homscan_alleles": [
+        "AMR_Gene_Family", "ARO", "ARO_Name", "Reads_Allocated", "RPKPC", "Share_of_Family_%", "Reported"
+    ],
     "varscan": [
         "AMR_Gene_Family", "ARO", "ARO_Name", "Drug_Class", "Resistance_Mechanism",
         "Read_Count", "Fragment_Count",
@@ -40,6 +43,7 @@ FINAL_HEADERS = {
 
 def get_report_type(filename):
     if "homscan_detailed.tsv" in filename: return "homscan_detailed"
+    if "homscan_alleles.tsv" in filename: return "homscan_alleles"
     if "homscan.tsv" in filename: return "homscan"
     if "varscan.tsv" in filename: return "varscan"
     if "uscg.tsv" in filename: return "uscg"
@@ -99,6 +103,7 @@ def main():
     tasks = [
         (main_output_dir / 'tmp' / 'homscan' / f"{filename_prefix}_homscan.tsv", "homscan"),
         (main_output_dir / 'tmp' / 'homscan' / f"{filename_prefix}_homscan_detailed.tsv", "homscan_detailed"),
+        (main_output_dir / 'tmp' / 'homscan' / f"{filename_prefix}_homscan_alleles.tsv", "homscan_alleles"),
         (main_output_dir / 'tmp' / 'varscan' / f"{filename_prefix}_varscan.tsv", "varscan"),
         (main_output_dir / 'tmp' / 'scgscan' / f"{filename_prefix}_uscg.tsv", "uscg"),
     ]

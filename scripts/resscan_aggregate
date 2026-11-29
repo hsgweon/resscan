@@ -185,7 +185,7 @@ def aggregate_samplesheet(args, report_type, suffix_map):
         # differ, so the per-sample matrix records what correction was applied.
         potential_metrics = [
             "Read_Count", "Fragment_Count", "Lateral_Coverage_%", "Coverage_Depth",
-            "Effective_Length_bp",
+            "Effective_Length_bp", "Reads_Allocated", "Share_of_Family_%",
             "RPK", "FPK", "RPKG", "FPKG", "RPKM", "FPKM",
             "RPKPC", "FPKPC", "RPKPMC", "FPKPMC", "RPKPGC", "FPKPGC"
         ]
@@ -224,20 +224,21 @@ def main():
     parser.add_argument("-i", "--input-dir", required=True, help="The --out directory from the batch run")
     parser.add_argument("-o", "--output-dir", required=True, help="Where to save the pivoted tables")
     parser.add_argument("-p", "--prefix", default="aggregated", help="Prefix for output TSV files")
-    parser.add_argument("--type", choices=['all', 'homscan', 'varscan', 'uscg'], default='all')
+    parser.add_argument("--type", choices=['all', 'homscan', 'homscan_alleles', 'varscan', 'uscg'], default='all')
 
     args = parser.parse_args()
     Path(args.output_dir).mkdir(parents=True, exist_ok=True)
 
     suffix_map = {
         'homscan': "_homscan.tsv",
+        'homscan_alleles': "_homscan_alleles.tsv",
         'varscan': "_varscan.tsv",
         'uscg': "_uscg.tsv",
     }
 
     print(f"\n{Colors.BLUE}{Colors.BOLD}--- ResScan Aggregation Report ---{Colors.ENDC}\n")
 
-    types = ['homscan', 'varscan', 'uscg'] if args.type == 'all' else [args.type]
+    types = ['homscan', 'homscan_alleles', 'varscan', 'uscg'] if args.type == 'all' else [args.type]
     for t in types:
         aggregate_samplesheet(args, t, suffix_map)
 

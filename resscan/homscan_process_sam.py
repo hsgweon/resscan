@@ -181,6 +181,76 @@ def terminal_insertions_as_clips(cigar):
             merged.append([n, op])
     return "".join(f"{n}{op}" for n, op in merged), moved
 
+def read_differences(cigar, pos, query_seq, ref_nuc_seq, is_reverse):
+    """Where a read differs from a reference, in the read's own coordinates.
+
+    Returns (start, end, differences): the stretch of the read that is aligned
+    to the reference, and the read positions at which it differs from it
+    (mismatch, inserted base, or the position following a deletion). Positions
+    are counted along the read as sequenced, so that alignments of the same read
+    on either strand can be compared.
+    """
+    diffs, cursor, ref_pos, start, end = [], 0, pos - 1, None, 0
+    for length, op in re.findall(r'(\d+)([MDN=XISH])', cigar):
+        length = int(length)
+        if op in ('M', '=', 'X'):
+            if start is None:
+                start = cursor
+            for i in range(length):
+                if ref_pos + i >= len(ref_nuc_seq) or cursor + i >= len(query_seq) or query_seq[cursor + i].upper() != ref_nuc_seq[ref_pos + i]:
+                    diffs.append(cursor + i)
+            cursor += length; ref_pos += length; end = cursor
+        elif op == 'I':
+            if start is None:
+                start = cursor
+            diffs.extend(range(cursor, cursor + length))
+            cursor += length; end = cursor
+        elif op in ('D', 'N'):
+            diffs.append(cursor)
+            ref_pos += length
+        elif op in ('S', 'H'):
+            cursor += length
+    start = start or 0
+    if is_reverse:
+        n = len(query_seq)
+        return n - end, n - start, [n - 1 - d for d in diffs]
+    return start, end, diffs
+
+def keep_best_matches(hits):
+    """Keeps, for each read, only the references it matches best.
+
+    A read that passes the identity threshold for several references does not
+    necessarily match them equally well: it may be identical to one allele and
+    differ from another at one base. Such a read carries evidence for the first
+    allele and is not ambiguous between the two.
+
+    The references are compared over the same bases of the read: the stretch
+    that is aligned to every one of them. Where alleles differ in length, a read
+    near a gene end reaches further along the longer reference, and comparing
+    whole alignments would favour the longer one for bases the shorter one does
+    not have. Within the shared stretch the differences (mismatches, inserted and
+    deleted bases) are counted, and the references with the fewest are kept,
+    exact ties included. Returns the reduced list of hits and the number of
+    references left per read.
+    """
+    by_read = defaultdict(list)
+    for hit in hits:
+        by_read[hit["query_id"]].append(hit)
+    kept = []
+    for read_hits in by_read.values():
+        if len(read_hits) == 1:
+            kept.extend(read_hits)
+            continue
+        lo = max(h["_span"][0] for h in read_hits)
+        hi = min(h["_span"][1] for h in read_hits)
+        scores = [sum(lo <= d < hi for d in h["_diffs"]) for h in read_hits]
+        best = min(scores)
+        kept.extend(h for h, s in zip(read_hits, scores) if s == best)
+    per_read = defaultdict(int)
+    for hit in kept:
+        per_read[hit["query_id"]] += 1
+    return kept, per_read
+
 def required_alignment_length(read_length, min_aln_len, min_aln_frac):
     """
     Minimum aligned length a read must present to be assigned to a gene.
@@ -222,7 +292,7 @@ def is_valid_alignment(cigar, pos, aln_len, target_len):
 
     return False
 
-def process_sam_file(sam_path, db_lengths, db_sequences, tmp_dir, min_aln_len, min_aln_frac, file_idx, debug_writer, allowed_gene_types, pid_cutoff, pid_type):
+def process_sam_file(sam_path, db_lengths, db_sequences, tmp_dir, min_aln_len, min_aln_frac, file_idx, debug_writer, allowed_gene_types, pid_cutoff, pid_type, ambiguity='threshold'):
     pid_cutoff_percent = pid_cutoff * 100.0
     pid_column_name = f"{pid_type}_pid"
     print(BColors.cyan(f"\n--- Processing SAM file: {os.path.basename(sam_path)} (Input File #{file_idx}) ---"))
@@ -379,7 +449,10 @@ def process_sam_file(sam_path, db_lengths, db_sequences, tmp_dir, min_aln_len, m
                     "read_length": str(read_length),
                     "target_length": str(target_length or "NA")
                 }
-                
+                if ambiguity == 'best-match':
+                    start, end, diffs = read_differences(cigar, pos, actual_seq, ref_nuc_seq or "", bool(int(fields[1]) & 0x10))
+                    hit_data["_span"], hit_data["_diffs"] = (start, end), diffs
+
                 passing_hits.append(hit_data)
                 hits_by_query_id[suffixed_qname] += 1
 
@@ -387,6 +460,10 @@ def process_sam_file(sam_path, db_lengths, db_sequences, tmp_dir, min_aln_len, m
                 print(BColors.yellow(f"Warning: Skipping malformed SAM line: {line.strip()} | Error: {e}"), file=sys.stderr)
                 continue
     
+    if ambiguity == 'best-match':
+        passing_hits, hits_by_query_id = keep_best_matches(passing_hits)
+        print(BColors.cyan("--- Ambiguity: a read is kept only with the references it matches best (exact ties) ---"))
+
     print(BColors.cyan(f"--- Found {len(passing_hits)} hits passing all filters. Writing to output... ---"))
 
     try:
@@ -397,7 +474,7 @@ def process_sam_file(sam_path, db_lengths, db_sequences, tmp_dir, min_aln_len, m
                 "protein_pid", "protein_mismatches", "protein_denominator",
                 "position_on_ref", "read_length", "target_length", "uniqueness"
             ]
-            writer = csv.DictWriter(f_hits, fieldnames=header, delimiter='\t')
+            writer = csv.DictWriter(f_hits, fieldnames=header, delimiter='\t', extrasaction='ignore')
             writer.writeheader()
 
             for hit in passing_hits:
@@ -459,6 +536,15 @@ def main():
         help="PID type to use for filtering. Default: protein"
     )
     parser.add_argument(
+        "--ambiguity",
+        choices=['threshold', 'best-match'],
+        default='threshold',
+        help="Which references a read is reported with when it passes the identity threshold "
+             "for several. 'threshold': all of them. 'best-match': only those with the fewest "
+             "differences over the part of the read aligned to all of them (ties kept). "
+             "Default: threshold"
+    )
+    parser.add_argument(
         "--debug",
         action="store_true",
         help="Enable debug mode, which creates a detailed log file of all homology checks."
@@ -493,7 +579,7 @@ def main():
             continue
         created = process_sam_file(
             sam_file, db_lengths, db_sequences, args.tmp_dir, args.min_aln_len, args.min_aln_frac,
-            i + 1, debug_writer, allowed_gene_types, args.pid_cutoff, args.pid_type
+            i + 1, debug_writer, allowed_gene_types, args.pid_cutoff, args.pid_type, args.ambiguity
         )
         all_created_files.extend(created)
 
