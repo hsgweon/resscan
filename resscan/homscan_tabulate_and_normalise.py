@@ -345,17 +345,17 @@ def allele_table(clean_results, aro_to_family, aro_to_annotation, min_share):
     copies per cell are those of the rows it has alone plus its MAP share of every group
     row it belongs to. Its share is taken within its own gene family (CARD's
     AMR_Gene_Family for the reference), and the allele is reported when that share is at
-    least min_share.
+    least min_share. Reads_Alone counts the reads that match this reference and no other:
+    the direct evidence for the allele, before any apportioning.
     """
     by_number = {}
     for sid, family in aro_to_family.items():
         by_number.setdefault(sid.split('__')[0], (family, aro_to_annotation.get(sid, {}).get('ARO_Name', 'N/A')))
 
-    reads, copies = defaultdict(float), defaultdict(float)
+    reads, copies, alone = defaultdict(float), defaultdict(float), defaultdict(int)
     for row in clean_results:
-        for item in (row.get('Allocation_Proportions') or '').split(','):
-            if ':' not in item:
-                continue
+        items = [item for item in (row.get('Allocation_Proportions') or '').split(',') if ':' in item]
+        for item in items:
             reference, share = item.rsplit(':', 1)
             try:
                 fraction = float(share.strip().rstrip('%')) / 100
@@ -366,6 +366,8 @@ def allele_table(clean_results, aro_to_family, aro_to_annotation, min_share):
                 continue
             reads[number] += float(row.get('Read_Count') or 0) * fraction
             copies[number] += float(row.get('RPKPC') or 0) * fraction
+            if len(items) == 1:
+                alone[number] += int(float(row.get('Read_Count') or 0))
 
     family_total = defaultdict(float)
     for number, value in copies.items():
@@ -381,7 +383,7 @@ def allele_table(clean_results, aro_to_family, aro_to_annotation, min_share):
         # shows a share at the threshold that is not reported.
         percent = round(share * 100, 1)
         rows.append({"AMR_Gene_Family": family, "ARO": number, "ARO_Name": name,
-                     "Reads_Allocated": round(reads[number], 2), "RPKPC": value,
+                     "Reads_Alone": alone[number], "Reads_Allocated": round(reads[number], 2), "RPKPC": value,
                      "Share_of_Family_%": percent,
                      "Reported": "yes" if percent >= round(min_share * 100, 1) else "no"})
     rows.sort(key=lambda r: (r["AMR_Gene_Family"], -r["Share_of_Family_%"], r["ARO"]))
@@ -390,7 +392,7 @@ def allele_table(clean_results, aro_to_family, aro_to_annotation, min_share):
 def write_allele_file(rows, output_path):
     """Writes the allele table."""
     print(BColors.cyan(f"--- Writing allele table to: {output_path} ---"))
-    header = ["AMR_Gene_Family", "ARO", "ARO_Name", "Reads_Allocated", "RPKPC", "Share_of_Family_%", "Reported"]
+    header = ["AMR_Gene_Family", "ARO", "ARO_Name", "Reads_Alone", "Reads_Allocated", "RPKPC", "Share_of_Family_%", "Reported"]
     try:
         with open(output_path, 'w', newline='') as f:
             writer = csv.DictWriter(f, fieldnames=header, delimiter='\t')

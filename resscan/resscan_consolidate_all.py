@@ -28,7 +28,7 @@ FINAL_HEADERS = {
         "RPKPC", "FPKPC", "RPKPMC", "FPKPMC", "RPKPGC", "FPKPGC"
     ],
     "homscan_alleles": [
-        "AMR_Gene_Family", "ARO", "ARO_Name", "Reads_Allocated", "RPKPC", "Share_of_Family_%", "Reported"
+        "AMR_Gene_Family", "ARO", "ARO_Name", "Reads_Alone", "Reads_Allocated", "RPKPC", "Share_of_Family_%", "Reported"
     ],
     "varscan": [
         "AMR_Gene_Family", "ARO", "ARO_Name", "Drug_Class", "Resistance_Mechanism",

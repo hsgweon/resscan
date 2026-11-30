@@ -185,7 +185,7 @@ def aggregate_samplesheet(args, report_type, suffix_map):
         # differ, so the per-sample matrix records what correction was applied.
         potential_metrics = [
             "Read_Count", "Fragment_Count", "Lateral_Coverage_%", "Coverage_Depth",
-            "Effective_Length_bp", "Reads_Allocated", "Share_of_Family_%",
+            "Effective_Length_bp", "Reads_Alone", "Reads_Allocated", "Share_of_Family_%",
             "RPK", "FPK", "RPKG", "FPKG", "RPKM", "FPKM",
             "RPKPC", "FPKPC", "RPKPMC", "FPKPMC", "RPKPGC", "FPKPGC"
         ]

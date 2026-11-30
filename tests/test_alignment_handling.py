@@ -276,6 +276,7 @@ def test_allele_shares_are_taken_within_each_family():
     assert set(out) == {"ARO_1", "ARO_2", "ARO_3", "ARO_9"}
     assert out["ARO_1"]["RPKPC"] == pytest.approx(1.0 + 5.4) and out["ARO_1"]["Reads_Allocated"] == 70.0
     assert out["ARO_1"]["Share_of_Family_%"] == 64.0 and out["ARO_1"]["Reported"] == "yes"
+    assert out["ARO_1"]["Reads_Alone"] == 10 and out["ARO_2"]["Reads_Alone"] == 0 and out["ARO_9"]["Reads_Alone"] == 5
     assert out["ARO_2"]["Share_of_Family_%"] == 32.4 and out["ARO_2"]["Reported"] == "yes"
     assert out["ARO_3"]["Share_of_Family_%"] == 3.6 and out["ARO_3"]["Reported"] == "no"     # below 5%
     assert out["ARO_9"]["Share_of_Family_%"] == 100.0 and out["ARO_9"]["ARO_Name"] == "g9"
