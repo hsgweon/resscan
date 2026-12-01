@@ -691,6 +691,11 @@ A third constraint applies to HomScan abundance:
 
 -   **Fragment-based metrics cannot be length-corrected.** A fragment's effective length depends on the DNA insert-length distribution of the library, which is not recorded in any output file and cannot be recovered from alignments against a reference gene database. Read-based metrics are corrected because their effective length follows from the read length and the alignment threshold, both of which are known. Fragment-based metrics should therefore not be used to compare different genes with one another, or to compare abundances against another study.
 
+Two constraints apply to allele names:
+
+-   **A gene that is not in CARD is named after its nearest CARD allele.** HomScan can only name references that are in its database, as can every read-based tool. A variant one amino acid away from a CARD allele is reported as that allele.
+-   **Alleles that the reads cannot tell apart share their family's value equally.** When no read covers a position that separates two or more alleles, the MAP resolver divides their share evenly instead of choosing one. A minority allele can then be spread over several names, each below `--allele-min-share`, while the family total stays correct. With very few reads the opposite can happen, and several such names each pass the threshold. `Reads_Alone` in `[prefix]_homscan_alleles.tsv` shows whether a reported allele rests on reads of its own.
+
 These are intentional trade-offs in favour of precision; the per-variant HTML evidence reports let any borderline call be inspected directly.
 
 ## Testing
